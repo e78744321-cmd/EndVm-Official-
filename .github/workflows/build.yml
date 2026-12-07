@@ -1,164 +1,136 @@
 
-name: EndVM Android ARM64 Build
+name: Build EndVM Android
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-
-permissions:
-  contents: read
+      - master
 
 jobs:
   build:
+    name: Build EndVM APK
     runs-on: ubuntu-22.04
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      PROJECT_ROOT: ${{ github.workspace }}/project
+
     steps:
-      # 1. Получение репозитория
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Установка системных инструментов
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            unzip \
-            xz-utils \
-            wget \
-            file \
-            zip \
-            build-essential \
-            ninja-build \
-            pkg-config \
-            python3 \
-            meson \
-            libglib2.0-dev \
-            libpixman-1-dev \
-            libslirp-dev \
-            libfdt-dev \
-            zlib1g-dev
-
-      # 3. Java
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      # 4. Android SDK и NDK
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
-            ndk;27.2.12479018
-
-      # 5. Настройка NDK
-      - name: Configure NDK
+      - name: Find Android SDK
         run: |
-          echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
 
-      # 6. Распаковка приложения
-      - name: Extract application ZIP
-        run: |
-          mkdir -p extracted
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -name sdkmanager -type f | head -n 1)
 
-          ZIP_FILE="ANDR-Emulator-blur-connected.zip"
-
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: Application ZIP not found!"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found"
             exit 1
           fi
 
-          unzip -o "$ZIP_FILE" -d extracted
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "Found: $SDKMANAGER"
 
-      # 7. Поиск проекта
-      - name: Find Android project
+      - name: Accept Android licenses
         run: |
-          PROJECT_FILE=$(find extracted -type f \
-            \( -name settings.gradle \
-            -o -name settings.gradle.kts \) \
-            | head -n 1)
+          yes | "$SDKMANAGER" --licenses || true
 
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: Android project not found!"
+      - name: Install Android SDK packages
+        run: |
+          "$SDKMANAGER" "platform-tools"
+          "$SDKMANAGER" "platforms;android-35"
+          "$SDKMANAGER" "build-tools;35.0.0"
+          "$SDKMANAGER" "ndk;27.2.12479018"
+
+      - name: Extract EndVM project
+        run: |
+          mkdir -p "$PROJECT_ROOT"
+
+          ZIP=$(find . -maxdepth 2 \
+            -iname "ANDR-Emulator-blur-connected.zip" \
+            -print -quit)
+
+          if [ -z "$ZIP" ]; then
+            echo "Project ZIP not found!"
             exit 1
           fi
 
-          PROJECT_ROOT=$(dirname "$PROJECT_FILE")
+          unzip -o "$ZIP" -d "$PROJECT_ROOT"
 
-          echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
+          echo "Project files:"
+          find "$PROJECT_ROOT" -maxdepth 3 -type f | head -100
 
-          echo "Project: $PROJECT_ROOT"
-
-      # 8. Скачивание QEMU
-      - name: Download QEMU
+      - name: Locate Gradle project
         run: |
-          wget -q --show-progress \
-            https://download.qemu.org/qemu-11.2.0-rc3.tar.xz \
-            -O qemu.tar.xz
+          SETTINGS=$(find "$PROJECT_ROOT" \
+            -name settings.gradle \
+            -o -name settings.gradle.kts | head -n 1)
 
+          if [ -z "$SETTINGS" ]; then
+            echo "settings.gradle not found!"
+            exit 1
+          fi
+
+          ROOT=$(dirname "$SETTINGS")
+          echo "GRADLE_ROOT=$ROOT" >> "$GITHUB_ENV"
+
+          if [ ! -f "$ROOT/gradlew" ]; then
+            echo "gradlew not found!"
+            exit 1
+          fi
+
+          chmod +x "$ROOT/gradlew"
+
+      - name: Download QEMU source
+        run: |
           mkdir -p qemu-source
 
-          tar -xJf qemu.tar.xz \
-            -C qemu-source \
-            --strip-components=1
+          curl -L --fail \
+            https://download.qemu.org/qemu-11.2.0-rc0.tar.xz \
+            -o qemu.tar.xz
 
-          rm qemu.tar.xz
+          tar -xf qemu.tar.xz -C qemu-source
 
-          test -f qemu-source/configure
+          echo "QEMU source downloaded and extracted."
 
-          echo "QEMU sources downloaded."
-
-      # 9. Подготовка папок
-      - name: Prepare application directories
+      - name: Build Android APK
         run: |
-          mkdir -p "$PROJECT_ROOT/app/src/main/assets/qemu"
-          mkdir -p "$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a"
+          cd "$GRADLE_ROOT"
+          ./gradlew --no-daemon assembleDebug
 
-      # 10. Проверка QEMU
-      - name: Check QEMU
+      - name: Find APK
         run: |
-          echo "QEMU source:"
-          ls qemu-source
+          find "$GRADLE_ROOT" \
+            -type f -name "*.apk" -print
 
-          echo "NDK:"
-          ls "$ANDROID_NDK"
-
-      # 11. Gradle
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.7"
-
-      # 12. Сборка приложения
-      - name: Build APK
-        working-directory: ${{ env.PROJECT_ROOT }}
-        run: |
-          gradle assembleDebug --stacktrace
-
-      # 13. Проверка APK
-      - name: Verify APK
-        run: |
-          find "$PROJECT_ROOT/app/build/outputs/apk" \
-            -type f -name "*.apk"
-
-      # 14. Загрузка APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: EndVM-Android-APK
-          path: ${{ env.PROJECT_ROOT }}/app/build/outputs/apk/debug/*.apk
+          path: |
+            ${{ env.GRADLE_ROOT }}/**/build/outputs/apk/**/*.apk
           if-no-files-found: error
+          retention-days: 14
 
-      # 15. Архив исходников QEMU
       - name: Upload QEMU source
         uses: actions/upload-artifact@v4
         with:
           name: EndVM-QEMU-Source
           path: qemu-source/
+          if-no-files-found: error
+          retention-days: 7
           
