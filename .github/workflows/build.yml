@@ -1,10 +1,11 @@
 
-name: ANDR Emulator + QEMU ARM64
+name: EndVM Android ARM64 Build
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -14,96 +15,137 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Download repository
+      # 1. Получаем репозиторий
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build tools
+      # 2. Устанавливаем инструменты
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y unzip xz-utils zip file
-          sudo apt-get install -y openjdk-17-jdk
+          sudo apt-get install -y \
+            unzip \
+            xz-utils \
+            wget \
+            file
 
-      - name: Extract application source ZIP
+      # 3. Распаковываем исходники приложения
+      - name: Extract application ZIP
         run: |
           mkdir -p extracted
-          if [ -f "ANDR-Emulator-blur-connected.zip" ]; then
-            unzip -o "ANDR-Emulator-blur-connected.zip" -d extracted
-          else
-            echo "Application ZIP not found!"
+
+          ZIP_FILE="ANDR-Emulator-blur-connected.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: Application ZIP not found!"
             exit 1
           fi
 
-      - name: Locate Android project
+          unzip -o "$ZIP_FILE" -d extracted
+
+      # 4. Находим Android-проект
+      - name: Find Android project
         run: |
-          PROJECT_DIR=$(find extracted -name settings.gradle -o -name settings.gradle.kts | head -n 1)
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "settings.gradle not found in ZIP"
+          PROJECT_FILE=$(find extracted -type f \
+            \( -name settings.gradle \
+            -o -name settings.gradle.kts \) \
+            | head -n 1)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: settings.gradle not found!"
             exit 1
           fi
-          echo "PROJECT_ROOT=$(dirname "$PROJECT_DIR")" >> "$GITHUB_ENV"
 
-      - name: Extract QEMU source
+          PROJECT_ROOT=$(dirname "$PROJECT_FILE")
+
+          echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
+
+          echo "Project found: $PROJECT_ROOT"
+
+      # 5. Устанавливаем Java
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 6. Устанавливаем Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      # 7. Устанавливаем NDK ARM64
+      - name: Install Android NDK
         run: |
+          sdkmanager "platform-tools"
+          sdkmanager "platforms;android-35"
+          sdkmanager "build-tools;35.0.0"
+          sdkmanager "ndk;27.2.12479018"
+
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      # 8. Скачиваем QEMU
+      - name: Download QEMU 11.2.0-rc3
+        run: |
+          wget -q --show-progress \
+            https://download.qemu.org/qemu-11.2.0-rc3.tar.xz \
+            -O qemu.tar.xz
+
           mkdir -p qemu-source
-          ARCHIVE=$(find . -maxdepth 2 -name "qemu*.tar.xz" | head -n 1)
 
-          if [ -z "$ARCHIVE" ]; then
-            echo "QEMU .tar.xz archive not found!"
-            echo "Put qemu-11.2.0-rc0.tar.xz in the repository root."
-            exit 1
-          fi
+          tar -xJf qemu.tar.xz \
+            -C qemu-source \
+            --strip-components=1
 
-          tar -xJf "$ARCHIVE" -C qemu-source
+          rm qemu.tar.xz
+
           echo "QEMU source extracted:"
           ls qemu-source
 
-      - name: Install Android SDK and NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK
+      # 9. Подготавливаем каталоги приложения
+      - name: Prepare emulator directories
         run: |
-          sdkmanager "ndk;27.2.12479018"
-          echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-
-      - name: Prepare QEMU native library directory
-        run: |
-          mkdir -p "$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a"
           mkdir -p "$PROJECT_ROOT/app/src/main/assets/qemu"
+          mkdir -p "$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a"
 
-          cp -r qemu-source/. "$PROJECT_ROOT/app/src/main/assets/qemu/"
+          echo "Android ARM64 library directory prepared."
 
-          echo "QEMU source copied into application assets."
-          echo "A compiled Android ARM64 QEMU binary is still required."
-
-      - name: Check for QEMU Android binary
+      # 10. Проверяем наличие QEMU Android binary
+      - name: Check QEMU binary
         run: |
-          LIB="$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a/libqemu-system-x86_64.so"
+          QEMU="$PROJECT_ROOT/app/src/main/assets/qemu/qemu-system-x86_64"
 
-          if [ -f "$LIB" ]; then
-            file "$LIB"
-            echo "QEMU Android binary found."
+          if [ -f "$QEMU" ]; then
+            file "$QEMU"
+            echo "QEMU executable found."
           else
-            echo "No compiled Android QEMU binary found."
-            echo "Source archive is not an executable QEMU binary."
+            echo "QEMU executable is not built yet."
+            echo "Only QEMU source code was downloaded."
           fi
 
-      - name: Set up Gradle
+      # 11. Настраиваем Gradle
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      - name: Build APK
+      # 12. Собираем APK
+      - name: Build Android APK
         working-directory: ${{ env.PROJECT_ROOT }}
-        run: gradle assembleDebug --stacktrace
+        run: |
+          gradle assembleDebug --stacktrace
 
+      # 13. Загружаем APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ANDR-Emulator-APK
+          name: EndVM-Android-APK
           path: ${{ env.PROJECT_ROOT }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
 
+      # 14. Сохраняем исходники QEMU отдельно
       - name: Upload QEMU source
         uses: actions/upload-artifact@v4
         with:
-          name: QEMU-Source
+          name: EndVM-QEMU-Source
           path: qemu-source/
+          
