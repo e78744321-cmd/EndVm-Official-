@@ -28,22 +28,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Find Android SDK
+      - name: Find Android SDK Manager
         run: |
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
-
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
             -name sdkmanager -type f | head -n 1)
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager not found"
+            echo "ERROR: sdkmanager not found!"
             exit 1
           fi
 
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "Found: $SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Found SDK Manager: $SDKMANAGER"
 
       - name: Accept Android licenses
         run: |
@@ -60,40 +59,62 @@ jobs:
         run: |
           mkdir -p "$PROJECT_ROOT"
 
-          ZIP=$(find . -maxdepth 2 \
+          ZIP=$(find . -maxdepth 3 \
             -iname "ANDR-Emulator-blur-connected.zip" \
             -print -quit)
 
           if [ -z "$ZIP" ]; then
-            echo "Project ZIP not found!"
+            echo "ERROR: Project ZIP not found!"
             exit 1
           fi
 
+          echo "Extracting: $ZIP"
           unzip -o "$ZIP" -d "$PROJECT_ROOT"
 
           echo "Project files:"
-          find "$PROJECT_ROOT" -maxdepth 3 -type f | head -100
+          find "$PROJECT_ROOT" -maxdepth 4 -type f | head -150
 
       - name: Locate Gradle project
         run: |
           SETTINGS=$(find "$PROJECT_ROOT" \
-            -name settings.gradle \
-            -o -name settings.gradle.kts | head -n 1)
+            -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -print -quit)
 
           if [ -z "$SETTINGS" ]; then
-            echo "settings.gradle not found!"
+            echo "ERROR: settings.gradle not found!"
+            echo "Files inside project:"
+            find "$PROJECT_ROOT" -maxdepth 5 -type f
             exit 1
           fi
 
           ROOT=$(dirname "$SETTINGS")
+
           echo "GRADLE_ROOT=$ROOT" >> "$GITHUB_ENV"
 
-          if [ ! -f "$ROOT/gradlew" ]; then
-            echo "gradlew not found!"
-            exit 1
+          echo "Gradle project: $ROOT"
+
+          if [ -f "$ROOT/gradlew" ]; then
+            chmod +x "$ROOT/gradlew"
+            echo "Gradle Wrapper found."
+          else
+            echo "Gradle Wrapper missing. Using installed Gradle."
           fi
 
-          chmod +x "$ROOT/gradlew"
+          if [ ! -f "$ROOT/build.gradle" ] && \
+             [ ! -f "$ROOT/build.gradle.kts" ]; then
+            echo "Root build.gradle is missing."
+            find "$ROOT" -maxdepth 3 -type f
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Check Gradle
+        run: |
+          gradle --version
 
       - name: Download QEMU source
         run: |
@@ -105,19 +126,27 @@ jobs:
 
           tar -xf qemu.tar.xz -C qemu-source
 
-          echo "QEMU source downloaded and extracted."
+          echo "QEMU source downloaded."
+          du -sh qemu-source
 
       - name: Build Android APK
         run: |
           cd "$GRADLE_ROOT"
-          ./gradlew --no-daemon assembleDebug
 
-      - name: Find APK
+          if [ -f ./gradlew ]; then
+            ./gradlew --no-daemon assembleDebug
+          else
+            gradle --no-daemon assembleDebug
+          fi
+
+      - name: Show APK files
+        if: success()
         run: |
           find "$GRADLE_ROOT" \
             -type f -name "*.apk" -print
 
       - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: EndVM-Android-APK
@@ -127,6 +156,7 @@ jobs:
           retention-days: 14
 
       - name: Upload QEMU source
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: EndVM-QEMU-Source
