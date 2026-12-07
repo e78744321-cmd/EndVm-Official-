@@ -16,10 +16,10 @@ jobs:
 
     steps:
       # 1. Получение репозитория
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      # 2. Установка инструментов
+      # 2. Установка системных инструментов
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -33,7 +33,6 @@ jobs:
             ninja-build \
             pkg-config \
             python3 \
-            python3-pip \
             meson \
             libglib2.0-dev \
             libpixman-1-dev \
@@ -41,26 +40,26 @@ jobs:
             libfdt-dev \
             zlib1g-dev
 
-      # 3. Java 17
+      # 3. Java
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # 4. Android SDK
+      # 4. Android SDK и NDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;27.2.12479018
 
-      # 5. Установка SDK и NDK
-      - name: Install Android SDK and NDK
+      # 5. Настройка NDK
+      - name: Configure NDK
         run: |
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;27.2.12479018"
-
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       # 6. Распаковка приложения
@@ -71,13 +70,13 @@ jobs:
           ZIP_FILE="ANDR-Emulator-blur-connected.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "Application ZIP not found!"
+            echo "ERROR: Application ZIP not found!"
             exit 1
           fi
 
           unzip -o "$ZIP_FILE" -d extracted
 
-      # 7. Поиск Android-проекта
+      # 7. Поиск проекта
       - name: Find Android project
         run: |
           PROJECT_FILE=$(find extracted -type f \
@@ -86,14 +85,15 @@ jobs:
             | head -n 1)
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "Android project not found!"
+            echo "ERROR: Android project not found!"
             exit 1
           fi
 
           PROJECT_ROOT=$(dirname "$PROJECT_FILE")
+
           echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
 
-          echo "Found: $PROJECT_ROOT"
+          echo "Project: $PROJECT_ROOT"
 
       # 8. Скачивание QEMU
       - name: Download QEMU
@@ -110,27 +110,32 @@ jobs:
 
           rm qemu.tar.xz
 
-      # 9. Подготовка папок QEMU
-      - name: Prepare QEMU directories
+          test -f qemu-source/configure
+
+          echo "QEMU sources downloaded."
+
+      # 9. Подготовка папок
+      - name: Prepare application directories
         run: |
           mkdir -p "$PROJECT_ROOT/app/src/main/assets/qemu"
           mkdir -p "$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a"
 
-          echo "QEMU directories prepared."
-
-      # 10. Проверка исходников QEMU
-      - name: Check QEMU source
+      # 10. Проверка QEMU
+      - name: Check QEMU
         run: |
-          test -f qemu-source/configure
-          echo "QEMU source archive extracted successfully."
+          echo "QEMU source:"
+          ls qemu-source
 
-      # 11. Настройка Gradle
+          echo "NDK:"
+          ls "$ANDROID_NDK"
+
+      # 11. Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      # 12. Сборка APK
+      # 12. Сборка приложения
       - name: Build APK
         working-directory: ${{ env.PROJECT_ROOT }}
         run: |
@@ -140,7 +145,7 @@ jobs:
       - name: Verify APK
         run: |
           find "$PROJECT_ROOT/app/build/outputs/apk" \
-            -name "*.apk" -type f
+            -type f -name "*.apk"
 
       # 14. Загрузка APK
       - name: Upload APK
@@ -150,7 +155,7 @@ jobs:
           path: ${{ env.PROJECT_ROOT }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      # 15. Загрузка исходников QEMU
+      # 15. Архив исходников QEMU
       - name: Upload QEMU source
         uses: actions/upload-artifact@v4
         with:
