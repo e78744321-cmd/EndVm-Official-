@@ -1,0 +1,109 @@
+
+name: ANDR Emulator + QEMU ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Download repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip xz-utils zip file
+          sudo apt-get install -y openjdk-17-jdk
+
+      - name: Extract application source ZIP
+        run: |
+          mkdir -p extracted
+          if [ -f "ANDR-Emulator-blur-connected.zip" ]; then
+            unzip -o "ANDR-Emulator-blur-connected.zip" -d extracted
+          else
+            echo "Application ZIP not found!"
+            exit 1
+          fi
+
+      - name: Locate Android project
+        run: |
+          PROJECT_DIR=$(find extracted -name settings.gradle -o -name settings.gradle.kts | head -n 1)
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "settings.gradle not found in ZIP"
+            exit 1
+          fi
+          echo "PROJECT_ROOT=$(dirname "$PROJECT_DIR")" >> "$GITHUB_ENV"
+
+      - name: Extract QEMU source
+        run: |
+          mkdir -p qemu-source
+          ARCHIVE=$(find . -maxdepth 2 -name "qemu*.tar.xz" | head -n 1)
+
+          if [ -z "$ARCHIVE" ]; then
+            echo "QEMU .tar.xz archive not found!"
+            echo "Put qemu-11.2.0-rc0.tar.xz in the repository root."
+            exit 1
+          fi
+
+          tar -xJf "$ARCHIVE" -C qemu-source
+          echo "QEMU source extracted:"
+          ls qemu-source
+
+      - name: Install Android SDK and NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: |
+          sdkmanager "ndk;27.2.12479018"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Prepare QEMU native library directory
+        run: |
+          mkdir -p "$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$PROJECT_ROOT/app/src/main/assets/qemu"
+
+          cp -r qemu-source/. "$PROJECT_ROOT/app/src/main/assets/qemu/"
+
+          echo "QEMU source copied into application assets."
+          echo "A compiled Android ARM64 QEMU binary is still required."
+
+      - name: Check for QEMU Android binary
+        run: |
+          LIB="$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a/libqemu-system-x86_64.so"
+
+          if [ -f "$LIB" ]; then
+            file "$LIB"
+            echo "QEMU Android binary found."
+          else
+            echo "No compiled Android QEMU binary found."
+            echo "Source archive is not an executable QEMU binary."
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ANDR-Emulator-APK
+          path: ${{ env.PROJECT_ROOT }}/app/build/outputs/apk/debug/*.apk
+
+      - name: Upload QEMU source
+        uses: actions/upload-artifact@v4
+        with:
+          name: QEMU-Source
+          path: qemu-source/
