@@ -83,13 +83,11 @@ jobs:
 
           if [ -z "$SETTINGS" ]; then
             echo "ERROR: settings.gradle not found!"
-            echo "Files inside project:"
             find "$PROJECT_ROOT" -maxdepth 5 -type f
             exit 1
           fi
 
           ROOT=$(dirname "$SETTINGS")
-
           echo "GRADLE_ROOT=$ROOT" >> "$GITHUB_ENV"
 
           echo "Gradle project: $ROOT"
@@ -101,16 +99,10 @@ jobs:
             echo "Gradle Wrapper missing. Using installed Gradle."
           fi
 
-          if [ ! -f "$ROOT/build.gradle" ] && \
-             [ ! -f "$ROOT/build.gradle.kts" ]; then
-            echo "Root build.gradle is missing."
-            find "$ROOT" -maxdepth 3 -type f
-          fi
-
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.9'
 
       - name: Check Gradle
         run: |
