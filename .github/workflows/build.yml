@@ -15,11 +15,11 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      # 1. Получаем репозиторий
+      # 1. Получение репозитория
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Устанавливаем инструменты
+      # 2. Установка инструментов
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -27,9 +27,43 @@ jobs:
             unzip \
             xz-utils \
             wget \
-            file
+            file \
+            zip \
+            build-essential \
+            ninja-build \
+            pkg-config \
+            python3 \
+            python3-pip \
+            meson \
+            libglib2.0-dev \
+            libpixman-1-dev \
+            libslirp-dev \
+            libfdt-dev \
+            zlib1g-dev
 
-      # 3. Распаковываем исходники приложения
+      # 3. Java 17
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 4. Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      # 5. Установка SDK и NDK
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018"
+
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      # 6. Распаковка приложения
       - name: Extract application ZIP
         run: |
           mkdir -p extracted
@@ -37,13 +71,13 @@ jobs:
           ZIP_FILE="ANDR-Emulator-blur-connected.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: Application ZIP not found!"
+            echo "Application ZIP not found!"
             exit 1
           fi
 
           unzip -o "$ZIP_FILE" -d extracted
 
-      # 4. Находим Android-проект
+      # 7. Поиск Android-проекта
       - name: Find Android project
         run: |
           PROJECT_FILE=$(find extracted -type f \
@@ -52,39 +86,17 @@ jobs:
             | head -n 1)
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: settings.gradle not found!"
+            echo "Android project not found!"
             exit 1
           fi
 
           PROJECT_ROOT=$(dirname "$PROJECT_FILE")
-
           echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
 
-          echo "Project found: $PROJECT_ROOT"
+          echo "Found: $PROJECT_ROOT"
 
-      # 5. Устанавливаем Java
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      # 6. Устанавливаем Android SDK
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      # 7. Устанавливаем NDK ARM64
-      - name: Install Android NDK
-        run: |
-          sdkmanager "platform-tools"
-          sdkmanager "platforms;android-35"
-          sdkmanager "build-tools;35.0.0"
-          sdkmanager "ndk;27.2.12479018"
-
-          echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-
-      # 8. Скачиваем QEMU
-      - name: Download QEMU 11.2.0-rc3
+      # 8. Скачивание QEMU
+      - name: Download QEMU
         run: |
           wget -q --show-progress \
             https://download.qemu.org/qemu-11.2.0-rc3.tar.xz \
@@ -98,43 +110,39 @@ jobs:
 
           rm qemu.tar.xz
 
-          echo "QEMU source extracted:"
-          ls qemu-source
-
-      # 9. Подготавливаем каталоги приложения
-      - name: Prepare emulator directories
+      # 9. Подготовка папок QEMU
+      - name: Prepare QEMU directories
         run: |
           mkdir -p "$PROJECT_ROOT/app/src/main/assets/qemu"
           mkdir -p "$PROJECT_ROOT/app/src/main/jniLibs/arm64-v8a"
 
-          echo "Android ARM64 library directory prepared."
+          echo "QEMU directories prepared."
 
-      # 10. Проверяем наличие QEMU Android binary
-      - name: Check QEMU binary
+      # 10. Проверка исходников QEMU
+      - name: Check QEMU source
         run: |
-          QEMU="$PROJECT_ROOT/app/src/main/assets/qemu/qemu-system-x86_64"
+          test -f qemu-source/configure
+          echo "QEMU source archive extracted successfully."
 
-          if [ -f "$QEMU" ]; then
-            file "$QEMU"
-            echo "QEMU executable found."
-          else
-            echo "QEMU executable is not built yet."
-            echo "Only QEMU source code was downloaded."
-          fi
-
-      # 11. Настраиваем Gradle
+      # 11. Настройка Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      # 12. Собираем APK
-      - name: Build Android APK
+      # 12. Сборка APK
+      - name: Build APK
         working-directory: ${{ env.PROJECT_ROOT }}
         run: |
           gradle assembleDebug --stacktrace
 
-      # 13. Загружаем APK
+      # 13. Проверка APK
+      - name: Verify APK
+        run: |
+          find "$PROJECT_ROOT/app/build/outputs/apk" \
+            -name "*.apk" -type f
+
+      # 14. Загрузка APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
@@ -142,7 +150,7 @@ jobs:
           path: ${{ env.PROJECT_ROOT }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      # 14. Сохраняем исходники QEMU отдельно
+      # 15. Загрузка исходников QEMU
       - name: Upload QEMU source
         uses: actions/upload-artifact@v4
         with:
