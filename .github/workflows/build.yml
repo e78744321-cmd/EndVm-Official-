@@ -10,14 +10,13 @@ jobs:
   build:
     runs-on: ubuntu-22.04
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y unzip xz-utils build-essential ninja-build pkg-config
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -25,58 +24,65 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager | sort -V | tail -n 1)
+
+          echo "SDK Manager: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Extract project ZIP if present
+      - name: Unzip Android project
         run: |
+          mkdir -p extracted
+
           if [ -f ANDR-Emulator-Liquid-Glass-Integrated.zip ]; then
-            mkdir -p extracted
             unzip -o ANDR-Emulator-Liquid-Glass-Integrated.zip -d extracted
           fi
 
-      - name: Download QEMU source
+      - name: Find project
+        id: project
         run: |
-          curl -L \
-            https://download.qemu.org/qemu-9.2.2.tar.xz \
-            -o qemu.tar.xz
+          SETTINGS=$(find extracted -name settings.gradle -print -quit)
 
-      - name: Extract QEMU source
-        run: |
-          mkdir -p qemu-source
-          tar -xf qemu.tar.xz -C qemu-source
+          if [ -z "$SETTINGS" ]; then
+            SETTINGS=$(find . -maxdepth 4 \
+              -name settings.gradle \
+              -not -path './.gradle/*' \
+              -print -quit)
+          fi
 
-      - name: Build Android APK
-        run: |
-          if [ -d extracted/ANDR-Emulator ]; then
-            PROJECT=extracted/ANDR-Emulator
-          elif [ -d ANDR-Emulator ]; then
-            PROJECT=ANDR-Emulator
-          else
-            echo "Project folder not found"
+          if [ -z "$SETTINGS" ]; then
+            echo "settings.gradle not found"
             exit 1
           fi
 
-          cd "$PROJECT"
-          gradle --no-daemon assembleDebug
+          PROJECT=$(dirname "$SETTINGS")
+          echo "dir=$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "Project: $PROJECT"
+
+      - name: Build APK
+        run: |
+          gradle --no-daemon \
+            -p "${{ steps.project.outputs.dir }}" \
+            assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ANDR-Emulator-ARM64-APK
-          path: |
-            ANDR-Emulator/app/build/outputs/apk/debug/*.apk
-            extracted/ANDR-Emulator/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: warn
-
-      - name: Upload QEMU source
-        uses: actions/upload-artifact@v4
-        with:
-          name: QEMU-9.2.2-source
-          path: qemu-source/
+          path: "**/app/build/outputs/apk/debug/*.apk"
+          if-no-files-found: error
           
