@@ -1,0 +1,154 @@
+name: ANDR Emulator + QEMU ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install unzip and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip dpkg-dev file patchelf
+
+      - name: Unzip Android project source
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/project-source"
+          ZIP_FILE=""
+          for candidate in \
+            "$GITHUB_WORKSPACE/ANDR-Emulator-Liquid-Glass-Integrated.zip" \
+            "$GITHUB_WORKSPACE/ANDR-Emulator-blur-connected.zip"; do
+            if [ -f "$candidate" ]; then ZIP_FILE="$candidate"; break; fi
+          done
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Unpacking: $ZIP_FILE"
+            unzip -oq "$ZIP_FILE" -d "$GITHUB_WORKSPACE/project-source"
+          else
+            echo "No project ZIP found; using checked-out repository sources."
+            cp -a "$GITHUB_WORKSPACE/." "$GITHUB_WORKSPACE/project-source/" || true
+          fi
+          SETTINGS="$(find "$GITHUB_WORKSPACE/project-source" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          if [ -z "$SETTINGS" ]; then
+            SETTINGS="$(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/project-source/*' -print -quit)"
+          fi
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle(.kts) not found after unzip."
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Found Gradle project: $PROJECT_DIR"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found in $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon -p "${{ steps.project.outputs.dir }}" assembleDebug
+          mkdir -p "$GITHUB_WORKSPACE/out/apk"
+          find "${{ steps.project.outputs.dir }}" -type f -path '*/build/outputs/apk/debug/*.apk' -exec cp -v {} "$GITHUB_WORKSPACE/out/apk/" \;
+          test -n "$(find "$GITHUB_WORKSPACE/out/apk" -type f -name '*.apk' -print -quit)"
+
+      - name: Checkout Termux package recipes
+        uses: actions/checkout@v4
+        with:
+          repository: termux/termux-packages
+          path: termux-packages
+
+      - name: Build QEMU ARM64 system package
+        working-directory: termux-packages
+        shell: bash
+        run: |
+          set -euxo pipefail
+          chmod +x ./scripts/run-docker.sh ./build-package.sh
+          # This parent recipe produces the architecture-specific headless subpackages,
+          # including qemu-system-aarch64-headless for the ARM64 Android host.
+          ./scripts/run-docker.sh ./build-package.sh -I qemu-system-x86-64-headless
+
+      - name: Extract QEMU ARM64 package with dpkg-deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/out/qemu-deb" "$GITHUB_WORKSPACE/out/qemu-root"
+          find termux-packages -type f -name '*qemu-system-aarch64-headless*aarch64*.deb' -print -exec cp -v {} "$GITHUB_WORKSPACE/out/qemu-deb/" \;
+          DEB="$(find "$GITHUB_WORKSPACE/out/qemu-deb" -type f -name '*.deb' -print -quit)"
+          if [ -z "$DEB" ]; then
+            echo "QEMU ARM64 .deb not found. Listing built packages:"
+            find termux-packages -type f -name '*.deb' -print | sort
+            exit 1
+          fi
+          dpkg-deb -x "$DEB" "$GITHUB_WORKSPACE/out/qemu-root"
+          QEMU_BIN="$(find "$GITHUB_WORKSPACE/out/qemu-root" -type f -name qemu-system-aarch64 -print -quit)"
+          if [ -z "$QEMU_BIN" ]; then
+            echo "qemu-system-aarch64 not found inside extracted package."
+            find "$GITHUB_WORKSPACE/out/qemu-root" -maxdepth 5 -type f | head -100
+            exit 1
+          fi
+          chmod 755 "$QEMU_BIN"
+          file "$QEMU_BIN"
+          "$QEMU_BIN" --version || true
+          printf '%s\n' "QEMU binary: $QEMU_BIN" > "$GITHUB_WORKSPACE/out/qemu-root/BUILD_INFO.txt"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: andr-emulator-debug-apk
+          path: out/apk/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload extracted QEMU ARM64 runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-aarch64-runtime
+          path: out/qemu-root/**
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload original QEMU package
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-aarch64-deb
+          path: out/qemu-deb/*.deb
+          if-no-files-found: error
+          retention-days: 7
+          
