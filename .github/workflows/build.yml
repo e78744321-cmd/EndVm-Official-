@@ -1,158 +1,82 @@
 
-name: Build EndVM Android
+name: ANDR Emulator ARM64 Build
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
 
 jobs:
   build:
-    name: Build EndVM APK
     runs-on: ubuntu-22.04
-
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      PROJECT_ROOT: ${{ github.workspace }}/project
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip xz-utils build-essential ninja-build pkg-config
+
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Find Android SDK Manager
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
-            -name sdkmanager -type f | head -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found!"
-            exit 1
-          fi
-
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-          echo "Found SDK Manager: $SDKMANAGER"
-
-      - name: Accept Android licenses
-        run: |
-          yes | "$SDKMANAGER" --licenses || true
-
-      - name: Install Android SDK packages
-        run: |
-          "$SDKMANAGER" "platform-tools"
-          "$SDKMANAGER" "platforms;android-35"
-          "$SDKMANAGER" "build-tools;35.0.0"
-          "$SDKMANAGER" "ndk;27.2.12479018"
-
-      - name: Extract EndVM project
-        run: |
-          mkdir -p "$PROJECT_ROOT"
-
-          ZIP=$(find . -maxdepth 3 \
-            -iname "ANDR-Emulator-blur-connected.zip" \
-            -print -quit)
-
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: Project ZIP not found!"
-            exit 1
-          fi
-
-          echo "Extracting: $ZIP"
-          unzip -o "$ZIP" -d "$PROJECT_ROOT"
-
-          echo "Project files:"
-          find "$PROJECT_ROOT" -maxdepth 4 -type f | head -150
-
-      - name: Locate Gradle project
-        run: |
-          SETTINGS=$(find "$PROJECT_ROOT" \
-            -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -print -quit)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle not found!"
-            find "$PROJECT_ROOT" -maxdepth 5 -type f
-            exit 1
-          fi
-
-          ROOT=$(dirname "$SETTINGS")
-          echo "GRADLE_ROOT=$ROOT" >> "$GITHUB_ENV"
-
-          echo "Gradle project: $ROOT"
-
-          if [ -f "$ROOT/gradlew" ]; then
-            chmod +x "$ROOT/gradlew"
-            echo "Gradle Wrapper found."
-          else
-            echo "Gradle Wrapper missing. Using installed Gradle."
-          fi
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Check Gradle
+      - name: Extract project ZIP if present
         run: |
-          gradle --version
+          if [ -f ANDR-Emulator-Liquid-Glass-Integrated.zip ]; then
+            mkdir -p extracted
+            unzip -o ANDR-Emulator-Liquid-Glass-Integrated.zip -d extracted
+          fi
 
       - name: Download QEMU source
         run: |
-          mkdir -p qemu-source
-
-          curl -L --fail \
-            https://download.qemu.org/qemu-11.2.0-rc0.tar.xz \
+          curl -L \
+            https://download.qemu.org/qemu-9.2.2.tar.xz \
             -o qemu.tar.xz
 
+      - name: Extract QEMU source
+        run: |
+          mkdir -p qemu-source
           tar -xf qemu.tar.xz -C qemu-source
-
-          echo "QEMU source downloaded."
-          du -sh qemu-source
 
       - name: Build Android APK
         run: |
-          cd "$GRADLE_ROOT"
-
-          if [ -f ./gradlew ]; then
-            ./gradlew --no-daemon assembleDebug
+          if [ -d extracted/ANDR-Emulator ]; then
+            PROJECT=extracted/ANDR-Emulator
+          elif [ -d ANDR-Emulator ]; then
+            PROJECT=ANDR-Emulator
           else
-            gradle --no-daemon assembleDebug
+            echo "Project folder not found"
+            exit 1
           fi
 
-      - name: Show APK files
-        if: success()
-        run: |
-          find "$GRADLE_ROOT" \
-            -type f -name "*.apk" -print
+          cd "$PROJECT"
+          gradle --no-daemon assembleDebug
 
       - name: Upload APK
-        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: EndVM-Android-APK
+          name: ANDR-Emulator-ARM64-APK
           path: |
-            ${{ env.GRADLE_ROOT }}/**/build/outputs/apk/**/*.apk
-          if-no-files-found: error
-          retention-days: 14
+            ANDR-Emulator/app/build/outputs/apk/debug/*.apk
+            extracted/ANDR-Emulator/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
 
       - name: Upload QEMU source
-        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: EndVM-QEMU-Source
+          name: QEMU-9.2.2-source
           path: qemu-source/
-          if-no-files-found: error
-          retention-days: 7
           
